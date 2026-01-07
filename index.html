@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>認知連線挑戰：高品質輸出系統</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- PDF Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&display=swap');
+        
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            background-color: #f1f5f9;
+            margin: 0;
+            padding: 0;
+        }
+
+        /* 預覽區域樣式 - 僅供手機觀看時自動縮放 */
+        .preview-area {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            gap: 20px;
+        }
+
+        .page-preview {
+            width: 210mm;
+            height: 297mm;
+            background: white;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+            transform-origin: top center;
+            flex-shrink: 0;
+        }
+
+        @media (max-width: 220mm) {
+            .page-preview {
+                transform: scale(calc((100vw - 40px) / 210mm));
+                margin-bottom: calc(297mm * (1 - (100vw - 40px) / 210mm) * -1);
+            }
+        }
+
+        /* 核心關鍵：影子渲染區 (完全隱藏) */
+        #shadow-render-engine {
+            position: absolute;
+            top: -9999px;
+            left: 0;
+            width: 210mm;
+            background: white;
+        }
+
+        /* PDF 內容組件的標準樣式包裝 */
+        .pdf-page-content {
+            width: 210mm;
+            height: 297mm;
+            padding: 15mm;
+            box-sizing: border-box;
+            background: white;
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            line-height: 1.2;
+            background-color: #ffffff !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+
+        /* --- 電腦版原生列印優化 --- */
+        @media print {
+            .no-print { display: none !important; }
+            body { background: white !important; padding: 0 !important; margin: 0 !important; }
+            .preview-area { padding: 0 !important; gap: 0 !important; display: block !important; }
+            .page-preview { 
+                transform: none !important; 
+                box-shadow: none !important; 
+                margin: 0 !important; 
+                page-break-after: always !important;
+                display: block !important;
+            }
+            @page {
+                size: A4 portrait;
+                margin: 0;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <div id="shadow-render-engine"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const RULES = [
+            { id: 'r1', num: 1, color: '#EF4444', tailwind: 'bg-red-500', label: '紅' },
+            { id: 'r2', num: 2, color: '#FACC15', tailwind: 'bg-yellow-400', label: '黃' },
+            { id: 'r3', num: 3, color: '#22C55E', tailwind: 'bg-green-500', label: '綠' },
+            { id: 'r4', num: 4, color: '#F97316', tailwind: 'bg-orange-500', label: '橘' },
+            { id: 'r5', num: 5, color: '#3B82F6', tailwind: 'bg-blue-500', label: '藍' },
+        ];
+
+        // 內容模板
+        const PageTemplate = ({ type, data, pageIndex, title, logoUrl, logoSize }) => {
+            const FIXED_SIZE = 4;
+            const getLinePoints = (targets) => {
+                return targets.map(pos => {
+                    const row = Math.floor(pos / FIXED_SIZE);
+                    const col = pos % FIXED_SIZE;
+                    return { x: (col + 0.5) * (100 / FIXED_SIZE), y: (row + 0.5) * (100 / FIXED_SIZE) };
+                });
+            };
+
+            return (
+                <div className="pdf-page-content">
+                    <div className="flex justify-between items-start mb-6">
+                        <div className="flex-1">
+                            {logoUrl ? (
+                                <img src={logoUrl} style={{ width: `${logoSize}px` }} className="mb-4" />
+                            ) : (
+                                <div className="w-12 h-12 bg-slate-900 rounded-xl flex items-center justify-center text-white text-2xl font-black mb-4">腦</div>
+                            )}
+                            <h1 className="text-3xl font-black tracking-tighter text-slate-900">{title}</h1>
+                        </div>
+                        <div className="text-right">
+                            <div className="bg-slate-900 text-white text-[10px] px-2 py-1 rounded font-bold mb-3 uppercase tracking-widest inline-block">
+                                PAGE {pageIndex + 1}
+                            </div>
+                            <div className="space-y-4 text-sm font-bold mt-2">
+                                <div className="border-b-2 border-slate-900 w-48 text-left pb-1">姓名：</div>
+                                <div className="border-b-2 border-slate-900 w-48 text-left pb-1">日期：____ / ____ / ____</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="bg-slate-50 border-2 border-slate-200 rounded-3xl p-4 mb-10 flex justify-around items-center">
+                        {RULES.map((r, i) => (
+                            <div key={r.id} className="flex flex-col items-center gap-1 relative">
+                                <div className={`${r.tailwind} w-10 h-10 rounded-full border-[3px] border-white shadow flex items-center justify-center text-white font-black text-lg`}>
+                                    {r.num}
+                                </div>
+                                <span className="text-[10px] font-black text-slate-500">{r.label}色</span>
+                                {i < RULES.length - 1 && <div className="absolute -right-8 top-3 text-slate-300 font-bold">➔</div>}
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-x-10 gap-y-12 flex-1 content-start">
+                        {data.puzzles.map((puzzle, idx) => {
+                            const isAnswer = type === 'answer';
+                            const isDemo = idx === 0 && type === 'question';
+                            const points = getLinePoints(puzzle.targets);
+                            return (
+                                <div key={puzzle.id} className="flex flex-col">
+                                    <div className="flex justify-between text-[11px] font-black text-slate-400 mb-2 px-1 uppercase tracking-tighter">
+                                        <span>Problem {idx + 1}</span>
+                                        {isDemo && <span className="text-indigo-600 bg-indigo-50 px-1 rounded">Example</span>}
+                                    </div>
+                                    <div className="relative aspect-square border-4 border-slate-900 rounded-2xl bg-white overflow-hidden shadow-sm">
+                                        {(isAnswer || isDemo) && (
+                                            <svg className="absolute inset-0 w-full h-full pointer-events-none z-0" viewBox="0 0 100 100" preserveAspectRatio="none">
+                                                <polyline
+                                                    points={points.map(p => `${p.x},${p.y}`).join(' ')}
+                                                    fill="none"
+                                                    stroke={isAnswer ? "#000" : "#cbd5e1"}
+                                                    strokeWidth="3.5"
+                                                    strokeDasharray={isAnswer ? "0" : "5,4"}
+                                                    strokeLinecap="round"
+                                                    strokeLinejoin="round"
+                                                />
+                                            </svg>
+                                        )}
+                                        <div className="absolute inset-0 grid p-2 z-10" style={{ gridTemplateColumns: 'repeat(4, 1fr)', gridTemplateRows: 'repeat(4, 1fr)' }}>
+                                            {puzzle.grid.map((cell, cIdx) => (
+                                                <div key={cIdx} className="flex items-center justify-center">
+                                                    {cell && (
+                                                        <div className={`${cell.tailwind} w-10 h-10 rounded-full border-2 border-slate-900 flex items-center justify-center text-white font-black text-sm`}>
+                                                            {(isAnswer || isDemo) ? cell.num : ''}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    <div className="mt-8 pt-4 border-t border-slate-100 flex justify-between text-[10px] font-bold text-slate-300 uppercase tracking-widest">
+                        <span>Cognitive Lab · Shadow Engine v4.0</span>
+                        <span>Designed by 鍾孟修 職能治療師</span>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [sheets, setSheets] = useState([]);
+            const [sheetCount, setSheetCount] = useState(1);
+            const [answerPos, setAnswerPos] = useState('nextPage');
+            const [title, setTitle] = useState('認知連線挑戰：色彩順序搜尋');
+            const [logoUrl, setLogoUrl] = useState(null);
+            const [logoSize, setLogoSize] = useState(80);
+            const [isGenerating, setIsGenerating] = useState(false);
+            const [progress, setProgress] = useState(0);
+
+            const generateOnePuzzle = () => {
+                const totalCells = 16;
+                const shuffledPos = Array.from({ length: 16 }, (_, i) => i).sort(() => Math.random() - 0.5).slice(0, 5);
+                const grid = Array(16).fill(null);
+                shuffledPos.forEach((pos, index) => { grid[pos] = RULES[index]; });
+                return { id: Math.random().toString(36).substr(2, 9), grid, targets: shuffledPos };
+            };
+
+            const refreshData = () => {
+                const newSheets = [];
+                for (let s = 0; s < sheetCount; s++) {
+                    const puzzles = Array.from({ length: 9 }, () => generateOnePuzzle());
+                    newSheets.push({ id: s + 1, puzzles });
+                }
+                setSheets(newSheets);
+            };
+
+            useEffect(() => { refreshData(); }, [sheetCount]);
+
+            // 高品質手機下載
+            const downloadMobilePDF = async () => {
+                const { jsPDF } = window.jspdf;
+                const shadowEngine = document.getElementById('shadow-render-engine');
+                setIsGenerating(true);
+                await document.fonts.ready;
+                const sequence = renderSequence();
+                const pdf = new jsPDF('p', 'mm', 'a4');
+                try {
+                    for (let i = 0; i < sequence.length; i++) {
+                        setProgress(i + 1);
+                        const pageData = sequence[i];
+                        const root = ReactDOM.createRoot(shadowEngine);
+                        root.render(<PageTemplate type={pageData.type} data={pageData.data} pageIndex={i} title={title} logoUrl={logoUrl} logoSize={logoSize} />);
+                        await new Promise(r => setTimeout(r, 600));
+                        const canvas = await html2canvas(shadowEngine, {
+                            scale: 2.5, useCORS: true, backgroundColor: '#ffffff',
+                            width: 793.7, height: 1122.5, windowWidth: 793.7, scrollY: 0, scrollX: 0
+                        });
+                        const imgData = canvas.toDataURL('image/jpeg', 0.92);
+                        if (i > 0) pdf.addPage();
+                        pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297);
+                        root.unmount();
+                        shadowEngine.innerHTML = '';
+                    }
+                    pdf.save(`${title.replace(/\s+/g, '_')}_高品質手機版.pdf`);
+                } catch (err) {
+                    console.error(err);
+                    alert("生成失敗");
+                } finally {
+                    setIsGenerating(false);
+                    setProgress(0);
+                }
+            };
+
+            const renderSequence = () => {
+                const seq = [];
+                sheets.forEach(sheet => {
+                    seq.push({ type: 'question', data: sheet });
+                    if (answerPos === 'nextPage') seq.push({ type: 'answer', data: sheet });
+                });
+                if (answerPos === 'atEnd') sheets.forEach(sheet => seq.push({ type: 'answer', data: sheet }));
+                return seq;
+            };
+
+            return (
+                <div className="min-h-screen bg-slate-100 pb-20">
+                    {/* 進度顯示遮罩 */}
+                    {isGenerating && (
+                        <div className="fixed inset-0 bg-slate-900/95 z-[999] flex flex-col items-center justify-center text-white backdrop-blur-md">
+                            <div className="w-20 h-20 border-8 border-indigo-500 border-t-transparent rounded-full animate-spin mb-8"></div>
+                            <h2 className="text-3xl font-black mb-2 tracking-tight">影子渲染截圖中...</h2>
+                            <p className="text-xl text-indigo-300 font-bold mb-6">正在製作高品質 PDF：第 {progress} / {renderSequence().length} 頁</p>
+                            <p className="text-sm opacity-60 text-center px-6">此過程會繞過螢幕縮放，確保輸出與設計稿 100% 相同。</p>
+                        </div>
+                    )}
+
+                    {/* 工具列 */}
+                    <nav className="no-print sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200 shadow-sm px-6 py-4">
+                        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
+                            <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 bg-indigo-600 rounded-2xl flex items-center justify-center text-white text-2xl font-black shadow-lg shadow-indigo-200">腦</div>
+                                <div>
+                                    <h1 className="font-black text-slate-800 text-xl tracking-tight leading-none mb-1">認知連線題庫系統</h1>
+                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Shadow & Print Hybrid v4.1</p>
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-center gap-4">
+                                <div className="flex flex-col">
+                                    <label className="text-[10px] font-black text-slate-400 mb-1">LOGO</label>
+                                    <input type="file" onChange={(e) => {
+                                        const file = e.target.files[0];
+                                        if (file) {
+                                            const reader = new FileReader();
+                                            reader.onload = (ev) => setLogoUrl(ev.target.result);
+                                            reader.readAsDataURL(file);
+                                        }
+                                    }} className="text-[10px] w-28 bg-slate-50 p-1 rounded" />
+                                </div>
+                                <div className="flex flex-col">
+                                    <label className="text-[10px] font-black text-slate-400 mb-1">份數</label>
+                                    <select value={sheetCount} onChange={(e) => setSheetCount(Number(e.target.value))} className="font-black text-sm bg-slate-100 rounded-lg px-2 py-1 outline-none">
+                                        {[1, 3, 5, 10].map(n => <option key={n} value={n}>{n} 份</option>)}
+                                    </select>
+                                </div>
+                                <div className="flex flex-col">
+                                    <label className="text-[10px] font-black text-slate-400 mb-1">解答位置</label>
+                                    <select value={answerPos} onChange={(e) => setAnswerPos(e.target.value)} className="font-black text-sm bg-slate-100 rounded-lg px-2 py-1 outline-none">
+                                        <option value="nextPage">隨後</option>
+                                        <option value="atEnd">彙整</option>
+                                    </select>
+                                </div>
+                                <div className="flex gap-2 mt-2 md:mt-0">
+                                    <button 
+                                        onClick={() => window.print()}
+                                        className="bg-slate-800 hover:bg-slate-900 text-white font-black px-5 py-2.5 rounded-xl shadow-lg transition-all active:scale-95 flex items-center gap-2"
+                                    >
+                                        <span className="text-sm">🖨️ 電腦列印/存檔</span>
+                                    </button>
+                                    <button 
+                                        onClick={downloadMobilePDF} 
+                                        disabled={isGenerating}
+                                        className="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-5 py-2.5 rounded-xl shadow-lg shadow-indigo-100 transition-all active:scale-95 disabled:opacity-50 flex items-center gap-2"
+                                    >
+                                        <span className="text-sm">📥 手機精準下載</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </nav>
+
+                    {/* 預覽主區 */}
+                    <main className="preview-area">
+                        <div className="no-print w-full max-w-2xl text-center mb-8 px-4">
+                            <input 
+                                type="text" 
+                                value={title}
+                                onChange={(e) => setTitle(e.target.value)}
+                                className="w-full text-center text-3xl font-black bg-transparent border-b-4 border-slate-300 focus:border-indigo-500 outline-none pb-2 text-slate-800"
+                            />
+                        </div>
+
+                        <div className="flex flex-col gap-10">
+                            {renderSequence().map((page, idx) => (
+                                <div key={`preview-${idx}`} className="page-preview">
+                                    <PageTemplate 
+                                        type={page.type} 
+                                        data={page.data} 
+                                        pageIndex={idx} 
+                                        title={title}
+                                        logoUrl={logoUrl}
+                                        logoSize={logoSize}
+                                    />
+                                </div>
+                            ))}
+                        </div>
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
